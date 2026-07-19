@@ -1,0 +1,26 @@
+{
+  "name": "reviewdeck",
+  "version": "1.0.0",
+  "private": true,
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "npm run build -w @reviewdeck/shared && concurrently -n api,web -c blue,green \"npm run dev -w @reviewdeck/api\" \"npm run dev -w @reviewdeck/web\"",
+    "build": "npm run build -w @reviewdeck/shared && npm run build -w @reviewdeck/api && npm run build -w @reviewdeck/web",
+    "test": "npm run build -w @reviewdeck/shared && npm run test -w @reviewdeck/shared && npm run test -w @reviewdeck/api && npm run test -w @reviewdeck/web",
+    "lint": "eslint \"apps/*/src/**/*.{ts,tsx}\" \"packages/*/src/**/*.ts\"",
+    "typecheck": "npm run build -w @reviewdeck/shared && npm run typecheck -w @reviewdeck/api && npm run typecheck -w @reviewdeck/web",
+    "db:migrate": "npm run db:migrate -w @reviewdeck/api",
+    "db:reset": "npm run db:reset -w @reviewdeck/api"
+  },
+  "devDependencies": {
+    "@typescript-eslint/eslint-plugin": "^7.18.0",
+    "@typescript-eslint/parser": "^7.18.0",
+    "concurrently": "^8.2.2",
+    "eslint": "^8.57.0",
+    "prettier": "^3.3.3",
+    "typescript": "^5.5.4"
+  }
+}

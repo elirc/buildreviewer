@@ -1,0 +1,84 @@
+// ReviewDeck data model.
+// NOTE: the SQLite connector does not support Prisma `enum` declarations, so
+// enum-shaped columns (SessionStatus, Severity, CommentStatus, verdict, side)
+// are Strings validated at the application layer against the enums in
+// @reviewdeck/shared. Keep values UPPER_SNAKE so a future Postgres migration
+// can tighten them into real enums without data rewrites.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL") // "file:../../../data/reviewdeck.db"
+}
+
+model Connection {
+  id             String       @id @default(cuid())
+  host           String       @default("github.com")
+  encryptedToken String // AES-256-GCM: base64(iv):base64(ciphertext):base64(authTag)
+  githubLogin    String // resolved via GET /user on save
+  githubName     String?
+  avatarUrl      String?
+  tokenScopeNote String? // human note, e.g. "fine-grained, repo:read+pr:write"
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+  repositories   Repository[]
+}
+
+model Repository {
+  id            String          @id @default(cuid())
+  connectionId  String
+  connection    Connection      @relation(fields: [connectionId], references: [id], onDelete: Cascade)
+  owner         String
+  name          String
+  defaultBranch String          @default("main")
+  isPrivate     Boolean         @default(false)
+  addedAt       DateTime        @default(now())
+  sessions      ReviewSession[]
+
+  @@unique([connectionId, owner, name])
+}
+
+model ReviewSession {
+  id             String         @id @default(cuid())
+  repositoryId   String
+  repository     Repository     @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  prNumber       Int
+  prTitle        String
+  prAuthor       String
+  baseRef        String
+  headRef        String
+  baseSha        String
+  headSha        String // sha snapshot at session creation; refreshed on explicit "sync"
+  status         String         @default("DRAFT") // SessionStatus
+  summaryBody    String         @default("") // overall review body, markdown
+  verdict        String         @default("COMMENT") // COMMENT | APPROVE | REQUEST_CHANGES
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+  publishedAt    DateTime?
+  githubReviewId String? // id returned by GitHub on publish
+  comments       DraftComment[]
+
+  @@unique([repositoryId, prNumber, createdAt]) // multiple sessions per PR allowed
+}
+
+model DraftComment {
+  id              String        @id @default(cuid())
+  sessionId       String
+  session         ReviewSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  filePath        String
+  side            String // "LEFT" | "RIGHT"
+  startLine       Int? // set only for multi-line comments; null for single-line
+  line            Int // end line (GitHub semantics: the anchor line)
+  body            String // markdown, without the severity prefix (prefix added at publish)
+  severity        String        @default("SUGGESTION") // Severity
+  status          String        @default("DRAFT") // CommentStatus
+  failReason      String? // populated when status = FAILED
+  githubCommentId String?
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  @@index([sessionId, filePath])
+}

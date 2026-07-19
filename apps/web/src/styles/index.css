@@ -1,0 +1,33 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    @apply antialiased;
+  }
+  body {
+    @apply bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100;
+  }
+}
+
+/* Flash animation used when navigating to a draft's anchor */
+@keyframes rd-flash {
+  0% {
+    background-color: rgb(253 224 71 / 0.55);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+.rd-flash {
+  animation: rd-flash 1.6s ease-out 1;
+}
+
+/* Syntax highlighting palette (minimal, both themes) */
+.hljs-keyword, .hljs-selector-tag, .hljs-literal { @apply text-purple-700 dark:text-purple-300; }
+.hljs-string, .hljs-attr { @apply text-emerald-700 dark:text-emerald-300; }
+.hljs-number { @apply text-amber-700 dark:text-amber-300; }
+.hljs-comment { @apply text-slate-500 dark:text-slate-400 italic; }
+.hljs-title, .hljs-name { @apply text-blue-700 dark:text-blue-300; }
+.hljs-built_in, .hljs-type { @apply text-cyan-700 dark:text-cyan-300; }
