@@ -278,6 +278,125 @@ describe('ReviewDeck API (integration, fake provider)', () => {
       });
     });
 
+    it('atomically claims a session so one concurrent publish reaches the provider', async () => {
+      let releaseReview!: () => void;
+      let signalStarted!: () => void;
+      const started = new Promise<void>((resolve) => {
+        signalStarted = resolve;
+      });
+      state.createReviewGate = new Promise<void>((resolve) => {
+        releaseReview = resolve;
+      });
+      state.onCreateReview = signalStarted;
+      state.createReviewError = new AppError(
+        'GITHUB_UNPROCESSABLE',
+        'GitHub rejected the request',
+        422,
+      );
+
+      const first = http()
+        .post(`/api/sessions/${sessionId}/publish`)
+        .send({ confirmHeadSha: 'head-sha-2' })
+        .then((response) => response);
+      await started;
+      const competing = await http()
+        .post(`/api/sessions/${sessionId}/publish`)
+        .send({ confirmHeadSha: 'head-sha-2' })
+        .expect(409);
+      expect(competing.body.error.code).toBe('SESSION_NOT_DRAFT');
+
+      releaseReview();
+      expect((await first).status).toBe(422);
+      state.createReviewGate = undefined;
+      state.onCreateReview = undefined;
+      state.createReviewError = undefined;
+      expect(state.createdReviews).toHaveLength(0);
+      expect((await http().get(`/api/sessions/${sessionId}`).expect(200)).body.status).toBe('DRAFT');
+    });
+
+    it('keeps an ambiguous provider outcome in PUBLISHING and blocks retry', async () => {
+      state.createReviewError = new Error('connection ended after request write');
+      const failed = await http()
+        .post(`/api/sessions/${sessionId}/publish`)
+        .send({ confirmHeadSha: 'head-sha-2' })
+        .expect(409);
+      expect(failed.body.error.code).toBe('PUBLISH_AMBIGUOUS');
+
+      const detail = await http().get(`/api/sessions/${sessionId}`).expect(200);
+      expect(detail.body.status).toBe('PUBLISHING');
+      const retry = await http()
+        .post(`/api/sessions/${sessionId}/publish`)
+        .send({ confirmHeadSha: 'head-sha-2' })
+        .expect(409);
+      expect(retry.body.error.code).toBe('SESSION_NOT_DRAFT');
+
+      state.createReviewError = undefined;
+      await prisma.reviewSession.update({ where: { id: sessionId }, data: { status: 'DRAFT' } });
+    });
+
+    it('keeps the claim when local finalization fails after GitHub accepts the review', async () => {
+      const reviewsBefore = state.createdReviews.length;
+      const reviewIdBefore = state.nextReviewId;
+      const transaction = jest
+        .spyOn(prisma, '$transaction')
+        .mockRejectedValueOnce(new Error('local commit failed after provider success'));
+      try {
+        const failed = await http()
+          .post(`/api/sessions/${sessionId}/publish`)
+          .send({ confirmHeadSha: 'head-sha-2' })
+          .expect(409);
+        expect(failed.body.error.code).toBe('PUBLISH_AMBIGUOUS');
+      } finally {
+        transaction.mockRestore();
+      }
+
+      expect(state.createdReviews).toHaveLength(reviewsBefore + 1);
+      expect((await http().get(`/api/sessions/${sessionId}`).expect(200)).body.status).toBe('PUBLISHING');
+      const retry = await http()
+        .post(`/api/sessions/${sessionId}/publish`)
+        .send({ confirmHeadSha: 'head-sha-2' })
+        .expect(409);
+      expect(retry.body.error.code).toBe('SESSION_NOT_DRAFT');
+
+      state.createdReviews.length = reviewsBefore;
+      state.nextReviewId = reviewIdBefore;
+      await prisma.reviewSession.update({ where: { id: sessionId }, data: { status: 'DRAFT' } });
+    });
+
+    it('rolls back failed-comment annotations when releasing a rejected publish cannot commit', async () => {
+      const before = await prisma.draftComment.findMany({
+        where: { sessionId },
+        orderBy: { id: 'asc' },
+        select: { id: true, status: true, failReason: true },
+      });
+      await prisma.$executeRawUnsafe(`
+        CREATE TRIGGER astra_reject_publish_release
+        BEFORE UPDATE OF status ON "ReviewSession"
+        WHEN OLD.status = 'PUBLISHING' AND NEW.status = 'DRAFT'
+        BEGIN SELECT RAISE(ABORT, 'injected release failure'); END
+      `);
+      state.createReviewError = new AppError('GITHUB_UNPROCESSABLE', 'Rejected fixture review', 422);
+      try {
+        const response = await http()
+          .post(`/api/sessions/${sessionId}/publish`)
+          .send({ confirmHeadSha: 'head-sha-2' })
+          .expect(422);
+        expect(response.body.error.code).toBe('GITHUB_UNPROCESSABLE');
+        expect(response.body.error.details.failedCommentIds).toEqual([]);
+        expect((await prisma.reviewSession.findUniqueOrThrow({ where: { id: sessionId } })).status)
+          .toBe('PUBLISHING');
+        expect(await prisma.draftComment.findMany({
+          where: { sessionId },
+          orderBy: { id: 'asc' },
+          select: { id: true, status: true, failReason: true },
+        })).toEqual(before);
+      } finally {
+        await prisma.$executeRawUnsafe('DROP TRIGGER IF EXISTS astra_reject_publish_release');
+        state.createReviewError = undefined;
+        await prisma.reviewSession.update({ where: { id: sessionId }, data: { status: 'DRAFT' } });
+      }
+    });
+
     it('marks comments FAILED on a GitHub 422 and keeps the session DRAFT', async () => {
       state.createReviewError = new AppError('GITHUB_UNPROCESSABLE', 'GitHub rejected the request', 422, {
         github: { message: 'Unprocessable Entity', errors: [{ message: 'line must be part of the diff in src/a.ts' }] },

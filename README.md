@@ -120,3 +120,7 @@ Choices made where the spec left room (per §17.3):
 
 Multi-user mode (real auth, Postgres), GitHub App/OAuth, GitLab provider behind `CodeHostProvider`,
 thread replies, AI-assisted drafts, webhook-driven freshness, VS Code extension over the same API.
+
+## Source-based improvement course
+
+[Start the course](astraupskill/README.md). It complements the existing project and learning documentation with a focused trace, regression, and practice sequence.

@@ -28,28 +28,45 @@ export class PublishService {
 
   /** Endpoint #18 — the whole publish flow (§8). */
   async publish(sessionId: string, confirmHeadSha: string): Promise<SessionDto> {
-    const session = await this.prisma.reviewSession.findUnique({
+    let session = await this.prisma.reviewSession.findUnique({
       where: { id: sessionId },
       include: { repository: true, comments: true },
     });
     if (!session) throw AppError.notFound('Session not found');
     if (session.status !== 'DRAFT') throw AppError.sessionNotDraft(session.status);
 
-    const { owner, name } = session.repository;
-    const publishable = session.comments.filter((c) => c.status === 'DRAFT' || c.status === 'FAILED');
-
-    if (publishable.length === 0 && session.summaryBody.trim() === '') {
-      throw AppError.validation('Nothing to publish: no publishable drafts and the summary is empty');
+    const claim = await this.prisma.reviewSession.updateMany({
+      where: { id: sessionId, status: 'DRAFT' },
+      data: { status: 'PUBLISHING' },
+    });
+    if (claim.count === 0) {
+      const current = await this.prisma.reviewSession.findUnique({
+        where: { id: sessionId },
+        select: { status: true },
+      });
+      throw AppError.sessionNotDraft(current?.status ?? 'missing');
     }
 
-    // Claim the session so concurrent publishes are rejected.
-    await this.prisma.reviewSession.update({ where: { id: sessionId }, data: { status: 'PUBLISHING' } });
-
     const rollback = async (): Promise<void> => {
-      await this.prisma.reviewSession.update({ where: { id: sessionId }, data: { status: 'DRAFT' } });
+      await this.prisma.reviewSession.updateMany({
+        where: { id: sessionId, status: 'PUBLISHING' },
+        data: { status: 'DRAFT' },
+      });
     };
+    let reviewAttempted = false;
+    let publishable = session.comments.filter(() => false);
 
     try {
+      session = await this.prisma.reviewSession.findUniqueOrThrow({
+        where: { id: sessionId },
+        include: { repository: true, comments: true },
+      });
+      const { owner, name } = session.repository;
+      publishable = session.comments.filter((c) => c.status === 'DRAFT' || c.status === 'FAILED');
+
+      if (publishable.length === 0 && session.summaryBody.trim() === '') {
+        throw AppError.validation('Nothing to publish: no publishable drafts and the summary is empty');
+      }
       // Live head check — never publish against a moved PR.
       const pr = await this.github.getPull(owner, name, session.prNumber, true);
       if (pr.headSha !== session.headSha || confirmHeadSha !== pr.headSha) {
@@ -86,6 +103,7 @@ export class PublishService {
         ),
       };
 
+      reviewAttempted = true;
       const result = await this.github.createReview(owner, name, session.prNumber, payload);
 
       await this.prisma.$transaction(async (tx) => {
@@ -111,15 +129,36 @@ export class PublishService {
       });
       return toSessionDto(fresh);
     } catch (e) {
-      await rollback();
       if (e instanceof AppError && e.code === 'GITHUB_UNPROCESSABLE') {
-        const failedIds = await this.markFailedComments(publishable, e);
+        let failedIds: string[] = [];
+        try {
+          failedIds = await this.markFailedCommentsAndRelease(sessionId, publishable, e);
+        } catch {
+          // Preserve the provider rejection. The transaction leaves PUBLISHING
+          // in place when annotation or release cannot finish safely.
+        }
         throw new AppError('GITHUB_UNPROCESSABLE', 'GitHub rejected the review — no review was created', 422, {
           ...e.details,
           failedCommentIds: failedIds,
         });
       }
-      throw e;
+      const definiteRejection =
+        e instanceof AppError &&
+        ['GITHUB_UNAUTHORIZED', 'GITHUB_FORBIDDEN', 'GITHUB_RATE_LIMITED'].includes(e.code);
+      if (!reviewAttempted || definiteRejection) {
+        try {
+          await rollback();
+        } catch {
+          // Preserve the original error and leave PUBLISHING as the retry gate.
+        }
+        throw e;
+      }
+      throw new AppError(
+        'PUBLISH_AMBIGUOUS',
+        'GitHub may have created this review. Reconcile the pull request before retrying.',
+        409,
+        { sessionId },
+      );
     }
   }
 
@@ -128,7 +167,8 @@ export class PublishService {
    * messages to drafts by file path; if nothing matches, flag every attempted
    * comment so the user can see what was in the failed batch.
    */
-  private async markFailedComments(
+  private async markFailedCommentsAndRelease(
+    sessionId: string,
     attempted: { id: string; filePath: string }[],
     error: AppError,
   ): Promise<string[]> {
@@ -137,12 +177,19 @@ export class PublishService {
     let matched = attempted.filter((c) => raw.includes(c.filePath));
     if (matched.length === 0) matched = attempted;
     const reason = summarizeGithub422(github) ?? 'GitHub rejected this comment anchor';
-    for (const c of matched) {
-      await this.prisma.draftComment.update({
-        where: { id: c.id },
-        data: { status: 'FAILED', failReason: reason },
+    await this.prisma.$transaction(async (tx) => {
+      for (const c of matched) {
+        await tx.draftComment.update({
+          where: { id: c.id },
+          data: { status: 'FAILED', failReason: reason },
+        });
+      }
+      const release = await tx.reviewSession.updateMany({
+        where: { id: sessionId, status: 'PUBLISHING' },
+        data: { status: 'DRAFT' },
       });
-    }
+      if (release.count !== 1) throw new Error('Publish claim was lost during 422 recovery');
+    });
     return matched.map((c) => c.id);
   }
 }

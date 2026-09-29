@@ -15,7 +15,9 @@ export interface FakeState {
   pullMeta: Record<string, PullMeta>; // key: owner/name#number
   pullFiles: Record<string, PullFileDto[]>; // key: owner/name#number
   /** When set, createReview throws this error instead of succeeding. */
-  createReviewError?: AppError;
+  createReviewError?: Error;
+  createReviewGate?: Promise<void>;
+  onCreateReview?: () => void;
   createdReviews: { owner: string; name: string; number: number; payload: PublishPayload }[];
   nextReviewId: number;
 }
@@ -127,6 +129,8 @@ export class FakeProvider implements CodeHostProvider {
     review: PublishPayload,
   ): Promise<{ reviewId: string; commentIds: Record<string, string> }> {
     this.auth();
+    this.state.onCreateReview?.();
+    if (this.state.createReviewGate) await this.state.createReviewGate;
     if (this.state.createReviewError) throw this.state.createReviewError;
     this.state.createdReviews.push({ owner, name, number, payload: review });
     const reviewId = String(this.state.nextReviewId++);

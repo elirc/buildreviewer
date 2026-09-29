@@ -10,11 +10,12 @@ module.exports = async function globalSetup() {
   const dbFile = path.join(dataDir, 'test.db');
   if (fs.existsSync(dbFile)) fs.unlinkSync(dbFile);
 
-  const result = spawnSync('npx', ['prisma', 'db', 'push', '--skip-generate'], {
+  const result = spawnSync(process.execPath, [require.resolve('prisma'), 'db', 'push', '--skip-generate'], {
     cwd: apiDir,
     stdio: 'inherit',
-    shell: true,
+    windowsHide: true,
     env: { ...process.env, DATABASE_URL: 'file:../test-data/test.db' },
   });
+  if (result.error) throw result.error;
   if (result.status !== 0) throw new Error('prisma db push failed for test database');
 };

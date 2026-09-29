@@ -29,6 +29,7 @@ export const ERROR_CODES = [
   'GITHUB_UNPROCESSABLE',
   'SESSION_NOT_DRAFT',
   'HEAD_SHA_DRIFT',
+  'PUBLISH_AMBIGUOUS',
   'INTERNAL',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
