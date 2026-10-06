@@ -10,6 +10,16 @@ Exercise four: a modeled 422 identifies invalid comment anchors. Predict comment
 
 Exercise five: propose a reconciliation workflow for an ambiguous session. List the evidence needed to associate a remote review with the local attempt before allowing another publication. Keep that proposal separate from this change: the current service blocks unsafe retry and reports uncertainty, but does not automatically resolve it.
 
+## Checking your answers
+
+Predict on paper first, then compare against the labelled answers in
+[06-SOLUTIONS-AND-REVIEW](06-SOLUTIONS-AND-REVIEW.md). The authoritative
+check is the quoted e2e spec — `apps/api/test/api.e2e.spec.ts` asserts
+the exact status codes (409 `PUBLISH_AMBIGUOUS`, then 409
+`SESSION_NOT_DRAFT` on retry) and the rollback behaviour, including the
+injected SQLite trigger failure. After `npm install`, `npm test` builds
+the shared package and runs every workspace suite.
+
 ## Source excerpt
 
 From [apps/api/test/api.e2e.spec.ts](../apps/api/test/api.e2e.spec.ts).
